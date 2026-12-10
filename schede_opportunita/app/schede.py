@@ -53,7 +53,7 @@ GEMINI_API_KEY = OPTS.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", 
 GEMINI_MODEL = OPTS.get("gemini_model") or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
-VERSION = "1.7"
+VERSION = "1.8"
 STATI = ["Prospect", "Progetto", "Delivery", "Fatto"]
 ESITI = ["Vinta", "Persa"]
 OP_SDW_MAX = 11
@@ -66,6 +66,8 @@ NEW_COLUMNS = [("op_sdw", "TEXT NOT NULL DEFAULT ''"), ("team", "TEXT NOT NULL D
                ("ut", "REAL"), ("ca", "REAL"), ("vendita", "REAL"),
                ("data_collaudo", "TEXT"), ("post_vendita", "TEXT NOT NULL DEFAULT ''"),
                ("esito", "TEXT")]
+# Colonne aggiunte nella V 1.8 alla tabella attivita (flag urgente).
+ATT_NEW_COLUMNS = [("urgente", "INTEGER NOT NULL DEFAULT 0")]
 SESSION_DAYS = 14
 MAX_JSON = 5 * 1024 * 1024
 MAX_AUDIO = 25 * 1024 * 1024
@@ -134,7 +136,8 @@ CREATE TABLE IF NOT EXISTS attivita (
     fatto INTEGER NOT NULL DEFAULT 0,
     opportunita_id INTEGER REFERENCES opportunita(id) ON DELETE SET NULL,
     note TEXT NOT NULL DEFAULT '',
-    creata_il TEXT NOT NULL
+    creata_il TEXT NOT NULL,
+    urgente INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_opp_stato ON opportunita(stato);
 CREATE INDEX IF NOT EXISTS idx_att_opp ON attivita(opportunita_id);
@@ -150,16 +153,19 @@ def db():
     return conn
 
 
-def _missing_columns(conn):
-    """Colonne della V 1.7 assenti in un database creato da una versione precedente."""
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(opportunita)")}
-    return [(n, d) for n, d in NEW_COLUMNS if cols and n not in cols]
+MIGRATIONS = (("opportunita", NEW_COLUMNS), ("attivita", ATT_NEW_COLUMNS))
+
+
+def _missing_columns(conn, table, wanted):
+    """Colonne nuove assenti in un database creato da una versione precedente."""
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    return [(n, d) for n, d in wanted if cols and n not in cols]
 
 
 def init_db():
     conn = db()
     try:
-        missing = _missing_columns(conn)
+        missing = [m for t, w in MIGRATIONS for m in _missing_columns(conn, t, w)]
     finally:
         conn.close()
     if missing:
@@ -167,8 +173,9 @@ def init_db():
     conn = db()
     try:
         conn.executescript(SCHEMA_SQL)
-        for name, ddl in _missing_columns(conn):
-            conn.execute(f"ALTER TABLE opportunita ADD COLUMN {name} {ddl}")
+        for table, wanted in MIGRATIONS:
+            for name, ddl in _missing_columns(conn, table, wanted):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
         conn.commit()
     finally:
         conn.close()
@@ -318,6 +325,7 @@ def clean_att(data):
         "titolo": titolo,
         "data": _date(data.get("data"), "data"),
         "fatto": 1 if data.get("fatto") in (True, 1, "1", "true") else 0,
+        "urgente": 1 if data.get("urgente") in (True, 1, "1", "true") else 0,
         "opportunita_id": opp,
         "note": _text(data.get("note")),
     }
@@ -422,8 +430,8 @@ def insert_att(conn, c):
         if conn.execute("SELECT 1 FROM opportunita WHERE id=?", (c["opportunita_id"],)).fetchone() is None:
             raise ApiError(400, "La scheda collegata non esiste")
     cur = conn.execute(
-        "INSERT INTO attivita (titolo,data,fatto,opportunita_id,note,creata_il) VALUES (?,?,?,?,?,?)",
-        (c["titolo"], c["data"], c["fatto"], c["opportunita_id"], c["note"], now_iso()))
+        "INSERT INTO attivita (titolo,data,fatto,urgente,opportunita_id,note,creata_il) VALUES (?,?,?,?,?,?,?)",
+        (c["titolo"], c["data"], c["fatto"], c["urgente"], c["opportunita_id"], c["note"], now_iso()))
     return cur.lastrowid
 
 
@@ -441,10 +449,19 @@ def list_att(conn, q="", stato="aperte"):
            "LEFT JOIN opportunita o ON o.id = a.opportunita_id")
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY a.fatto, COALESCE(a.data,'9999-12-31'), a.id DESC"
+    # le urgenti salgono in cima solo tra quelle ancora da fare
+    sql += (" ORDER BY a.fatto, CASE WHEN a.fatto = 0 THEN a.urgente ELSE 0 END DESC,"
+            " COALESCE(a.data,'9999-12-31'), a.id DESC")
     if stato == "fatte":
         sql += " LIMIT 300"
     return [dict(r) for r in conn.execute(sql, params)]
+
+
+def count_urgenti_scadute(conn):
+    """Attività urgenti non ancora fatte con data già superata (strettamente prima di oggi)."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM attivita WHERE urgente = 1 AND fatto = 0 "
+        "AND data IS NOT NULL AND data < ?", (today_iso(),)).fetchone()[0]
 
 
 def export_all(conn):
@@ -907,6 +924,9 @@ class Handler(BaseHTTPRequestHandler):
                     aid = insert_att(conn, clean_att(self.read_json()))
                 return self.send_json(201, {"id": aid})
 
+        if path == "/api/attivita/badge" and method == "GET":
+            return self.send_json(200, {"urgenti_scadute": count_urgenti_scadute(conn)})
+
         m = re.fullmatch(r"/api/attivita/(\d+)", path)
         if m:
             aid = int(m.group(1))
@@ -918,8 +938,9 @@ class Handler(BaseHTTPRequestHandler):
                     if c["opportunita_id"] is not None and conn.execute(
                             "SELECT 1 FROM opportunita WHERE id=?", (c["opportunita_id"],)).fetchone() is None:
                         raise ApiError(400, "La scheda collegata non esiste")
-                    conn.execute("UPDATE attivita SET titolo=?, data=?, fatto=?, opportunita_id=?, note=? WHERE id=?",
-                                 (c["titolo"], c["data"], c["fatto"], c["opportunita_id"], c["note"], aid))
+                    conn.execute(
+                        "UPDATE attivita SET titolo=?, data=?, fatto=?, urgente=?, opportunita_id=?, note=? WHERE id=?",
+                        (c["titolo"], c["data"], c["fatto"], c["urgente"], c["opportunita_id"], c["note"], aid))
                 return self.send_json(200, {"ok": True})
             if method == "DELETE":
                 with conn:
