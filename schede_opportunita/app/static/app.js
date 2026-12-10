@@ -11,7 +11,7 @@ const APP_NAME = 'Opportunity Desk';  // cambia qui il nome dell'applicazione
 const S = {
   tab: 'schede', stato: 'Prospect', q: '', anno: '',
   opps: [], tipologie: [], anni: [], att: [], attFiltro: 'aperte', oppAperte: [],
-  voce: false, tutteFatte: false, versione: '',
+  voce: false, tutteFatte: false, versione: '', badge: 0,
 };
 const root = document.getElementById('app');
 let shell = null;
@@ -94,9 +94,7 @@ function buildShell() {
   } }, '＋', h('span', { class: 'lbl' }, ' Nuova'));
   const btnMic = h('button', { class: 'iconbtn', 'aria-label': 'Nota vocale', hidden: !S.voce, onclick: openVoice }, '🎙');
   const btnMenu = h('button', { class: 'iconbtn', 'aria-label': 'Menu', onclick: (e) => { e.stopPropagation(); toggleMenu(); } }, '⋯');
-  const tabs = h('div', { class: 'tabs' },
-    ...[['schede', 'Schede'], ['attivita', 'Day by Day']].map(([k, label]) =>
-      h('button', { class: 'tab' + (S.tab === k ? ' on' : ''), onclick: () => { S.tab = k; rebuildTabs(); refresh(); } }, label)));
+  const tabs = h('div', { class: 'tabs' }, ...tabButtons());
   const content = h('main', { id: 'content' });
   const header = h('header', { class: 'top' },
     h('h1', null, 'Schede'), search, btnNew, btnMic, btnMenu);
@@ -108,9 +106,27 @@ function buildShell() {
   shell = { frame, header, tabs, content, btnMic, search };
 }
 
+// Le due schede in alto. Su Day by Day compare il pallino con le attività urgenti scadute.
+function tabButtons() {
+  return [['schede', 'Schede'], ['attivita', 'Day by Day']].map(([k, label]) => {
+    const kids = [label];
+    if (k === 'attivita' && S.badge > 0) {
+      kids.push(h('span', { class: 'badge', 'aria-label': `${S.badge} attività urgenti scadute` }, String(S.badge)));
+    }
+    return h('button', { class: 'tab' + (S.tab === k ? ' on' : ''), onclick: () => { S.tab = k; rebuildTabs(); refresh(); } }, ...kids);
+  });
+}
+
 function rebuildTabs() {
-  shell.tabs.replaceChildren(...[['schede', 'Schede'], ['attivita', 'Day by Day']].map(([k, label]) =>
-    h('button', { class: 'tab' + (S.tab === k ? ' on' : ''), onclick: () => { S.tab = k; rebuildTabs(); refresh(); } }, label)));
+  if (shell) shell.tabs.replaceChildren(...tabButtons());
+}
+
+async function refreshBadge() {
+  if (!shell) return;
+  try {
+    const d = await api('GET', '/api/attivita/badge');
+    if (d.urgenti_scadute !== S.badge) { S.badge = d.urgenti_scadute; rebuildTabs(); }
+  } catch (e) { /* il badge è accessorio: eventuali errori non disturbano la pagina */ }
 }
 
 let menuEl = null;
@@ -159,6 +175,7 @@ async function refresh() {
       S.oppAperte = o.items.filter((x) => x.stato !== 'Fatto').sort((x, y) => x.cliente.localeCompare(y.cliente, 'it'));
       renderAttivita();
     }
+    refreshBadge();
   } catch (e) { if (e.message !== 'Accesso richiesto') toast(e.message, 5000); }
 }
 
@@ -244,32 +261,42 @@ function renderAttivita() {
   const coll = h('select', { 'aria-label': 'Collega a una scheda' },
     h('option', { value: '' }, 'Nessuna scheda'),
     ...S.oppAperte.map((o) => h('option', { value: String(o.id) }, o.cliente + (o.titolo ? ' – ' + o.titolo : ''))));
+  const urg = h('input', { type: 'checkbox', 'aria-label': 'Urgente' });
   const add = async () => {
     if (!titolo.value.trim()) { titolo.focus(); return; }
     try {
-      await api('POST', '/api/attivita', { titolo: titolo.value, data: data.value, opportunita_id: coll.value || null });
+      await api('POST', '/api/attivita', { titolo: titolo.value, data: data.value, opportunita_id: coll.value || null,
+        urgente: urg.checked ? 1 : 0 });
       titolo.value = '';
+      urg.checked = false;
       refresh();
     } catch (e) { toast(e.message); }
   };
   titolo.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
   const addrow = h('div', { class: 'addrow' }, titolo,
-    h('div', { class: 'line' }, data, coll, h('button', { class: 'btn primary', onclick: add }, 'Aggiungi')));
+    h('div', { class: 'line' }, data, coll, h('label', { class: 'urgchk' }, urg, ' Urgente'),
+      h('button', { class: 'btn primary', onclick: add }, 'Aggiungi')));
 
   const seg = h('div', { class: 'seg' }, ...[['aperte', 'Da fare'], ['fatte', 'Fatte'], ['tutte', 'Tutte']].map(([k, l]) =>
     h('button', { class: 'chip' + (S.attFiltro === k ? ' on' : ''), onclick: () => { S.attFiltro = k; refresh(); } }, l)));
 
   const list = S.att.length ? S.att.map((a) => {
     const late = a.data && a.data < oggi && !a.fatto;
-    return h('div', { class: 'att' + (a.fatto ? ' done' : '') },
+    const urgente = !!a.urgente && !a.fatto;
+    return h('div', { class: 'att' + (a.fatto ? ' done' : '') + (urgente ? ' urgent' : '') },
       h('input', { type: 'checkbox', checked: !!a.fatto, 'aria-label': 'Fatta', onchange: async (e) => {
         try { await api('PUT', '/api/attivita/' + a.id, Object.assign({}, a, { fatto: e.target.checked })); refresh(); }
         catch (err) { toast(err.message); e.target.checked = !e.target.checked; }
       } }),
-      h('div', { class: 'body' }, h('div', { class: 'tt' }, a.titolo),
+      // il testo apre la modifica; spunta, link e × stanno fuori da questo elemento
+      h('div', { class: 'body', role: 'button', tabindex: '0', title: 'Modifica',
+        onclick: () => openAttForm(a),
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openAttForm(a); } } },
+        h('div', { class: 'tt' }, a.titolo),
         h('div', { class: 'sub' },
+          urgente ? h('span', { class: 'tag urg' }, 'Urgente') : null,
           a.data ? h('span', { class: late ? 'tag late' : '' }, fmtDate(a.data)) : null,
-          a.opportunita_id ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); openForm({ id: a.opportunita_id }); } }, a.cliente) : null)),
+          a.opportunita_id ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); e.stopPropagation(); openForm({ id: a.opportunita_id }); } }, a.cliente) : null)),
       h('button', { class: 'x', 'aria-label': 'Elimina', onclick: async () => {
         if (!confirm('Eliminare questa attività?')) return;
         try { await api('DELETE', '/api/attivita/' + a.id); refresh(); } catch (err) { toast(err.message); }
@@ -277,6 +304,55 @@ function renderAttivita() {
   }) : h('div', { class: 'empty' }, S.attFiltro === 'aperte' ? 'Niente da fare 🎉' : 'Nessuna attività');
 
   c.replaceChildren(h('div', { class: 'dbd' }, addrow, seg, list));
+}
+
+// Modifica di un'attività: titolo, data, urgente, scheda collegata, note.
+function openAttForm(a) {
+  openDialog((dlg) => {
+    const err = h('div', { class: 'err', role: 'alert' });
+    const titolo = h('input', { type: 'text', value: a.titolo || '', maxlength: '500' });
+    const data = h('input', { type: 'date', value: a.data || '' });
+    const urg = h('input', { type: 'checkbox', checked: !!a.urgente, 'aria-label': 'Urgente' });
+    const note = h('textarea', { maxlength: '20000' });
+    note.value = a.note || '';
+
+    // le schede non aperte non sono nell'elenco: se l'attività è collegata a una di queste
+    // va aggiunta comunque, altrimenti salvando il collegamento verrebbe perso
+    const opzioni = S.oppAperte.map((o) => ({ id: o.id, testo: o.cliente + (o.titolo ? ' – ' + o.titolo : '') }));
+    if (a.opportunita_id && !opzioni.some((o) => o.id === a.opportunita_id)) {
+      opzioni.unshift({ id: a.opportunita_id, testo: (a.cliente || 'Scheda') + ' (in Fatto)' });
+    }
+    const scheda = h('select', null, h('option', { value: '' }, 'Nessuna scheda'),
+      ...opzioni.map((o) => h('option', { value: String(o.id), selected: o.id === a.opportunita_id }, o.testo)));
+
+    const save = async () => {
+      err.textContent = '';
+      if (!titolo.value.trim()) { err.textContent = 'Il titolo è obbligatorio.'; titolo.focus(); return; }
+      try {
+        await api('PUT', '/api/attivita/' + a.id, {
+          titolo: titolo.value, data: data.value, fatto: a.fatto, urgente: urg.checked ? 1 : 0,
+          opportunita_id: scheda.value || null, note: note.value });
+        dlg.close(); toast('Attività salvata'); refresh();
+      } catch (e) { err.textContent = e.message; }
+    };
+    const del = h('button', { class: 'btn danger', onclick: async () => {
+      if (!confirm('Eliminare questa attività?')) return;
+      try { await api('DELETE', '/api/attivita/' + a.id); dlg.close(); toast('Attività eliminata'); refresh(); }
+      catch (e) { err.textContent = e.message; }
+    } }, 'Elimina');
+
+    dlg.appendChild(h('div', { class: 'dlg' },
+      h('header', null, h('h3', null, 'Attività'),
+        h('button', { class: 'btn', type: 'button', 'aria-label': 'Chiudi', onclick: () => dlg.close() }, '✕')),
+      h('div', { class: 'content' },
+        field('Titolo *', titolo),
+        h('div', { class: 'grid2' }, field('Data', data), field('Scheda collegata', scheda)),
+        h('label', { class: 'urgchk urgbig' }, urg, ' Urgente'),
+        field('Note', note),
+        err),
+      h('footer', null, del, h('button', { class: 'btn', onclick: () => dlg.close() }, 'Annulla'),
+        h('button', { class: 'btn primary', onclick: save }, 'Salva'))));
+  });
 }
 
 // -------------------------------------------------------------- scheda (form)
@@ -669,7 +745,13 @@ async function start() {
   }
   buildShell();
   refresh();
+  if (!timersAttivi) {  // una sola volta, anche se l'utente rientra dopo il login
+    timersAttivi = true;
+    setInterval(refreshBadge, 60 * 1000);  // scavalca la mezzanotte senza ricaricare
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBadge(); });
+  }
 }
 
+let timersAttivi = false;
 start();
 })();

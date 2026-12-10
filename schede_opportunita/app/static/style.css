@@ -154,3 +154,16 @@ details.trans p { white-space: pre-wrap; color: var(--muted); font-size: .92rem;
   background: #222; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 50; max-width: 92vw; }
 
 .loginfoot { margin-top: 22px; text-align: center; font-size: .8rem; color: var(--muted); }
+
+/* V 1.8: badge su Day by Day, flag urgente sulle attività */
+.tab { position: relative; }
+.tab .badge { position: absolute; top: -4px; right: -6px; min-width: 20px; height: 20px; padding: 0 6px;
+  border-radius: 10px; background: #d93025; color: #fff; font-size: .72rem; font-weight: 700;
+  line-height: 20px; text-align: center; box-shadow: 0 0 0 2px var(--bg); }
+.att.urgent { box-shadow: inset 4px 0 0 var(--danger), 0 1px 2px rgba(0,0,0,.1); }
+.att .body[role=button] { cursor: pointer; border-radius: 6px; }
+.tag.urg { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.urgchk { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: .9rem; padding: 0 4px; }
+.addrow .urgchk input[type=checkbox] { width: 18px; height: 18px; padding: 0; margin: 0; border: 0; background: transparent; }
+.urgbig { font-size: 1rem; color: var(--text); margin: 0 0 12px; }
+.urgbig input[type=checkbox] { width: 20px; height: 20px; }
