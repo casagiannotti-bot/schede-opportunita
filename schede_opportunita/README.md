@@ -70,6 +70,16 @@ Cambiando stato nessun dato viene cancellato: i campi non pertinenti restano nel
 (l'esito e la data chiusura si azzerano uscendo da Fatto). La ricerca copre anche OP SDW, team e post vendita.
 Aggiornando da una versione precedente il database viene migrato da solo, dopo un backup automatico.
 
+## Day by Day
+
+- Ogni attività può essere **urgente** (flag nel form rapido o nella modifica). Le urgenti non fatte
+  stanno in cima alla lista, con il bordo rosso e l'etichetta *Urgente*.
+- Un pallino rosso sulla scheda **Day by Day** conta le attività urgenti non fatte con data già
+  superata (data strettamente precedente a oggi). Si aggiorna al ritorno sulla pagina e ogni minuto.
+- Toccando il testo di un'attività si apre la modifica: titolo, data, urgente, scheda collegata e note.
+  La spunta, il link alla scheda e la × restano azioni separate.
+- Aggiornando dalla V 1.7 il database ottiene la colonna `urgente` da solo, dopo un backup automatico.
+
 ## JSON dell'agent (preventivi)
 
 Dal menu ⋯ scegli **Incolla JSON dell'agent…**, incolla la risposta dell'agent (anche con il blocco
